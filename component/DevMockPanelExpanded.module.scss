@@ -1,0 +1,303 @@
+.panel {
+	position: fixed;
+	// 必須高於 live chat widget (chat-widget-container) z-index: 2147483639
+	z-index: 2147483640;
+	width: 384px;
+	max-width: calc(100vw - 32px);
+	border: 1px solid #fff;
+	border-radius: 6px;
+	background: #171717;
+	color: #fff;
+	font-size: 12px;
+	box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.4), 0 4px 6px -4px rgba(0, 0, 0, 0.4);
+
+	@media (max-width: 440px) {
+		width: 100%;
+		max-width: 96%;
+		left: 3% !important;
+		right: 3% !important;
+		bottom: 3% !important;
+		top: auto !important;
+		border-bottom-left-radius: 0;
+		border-bottom-right-radius: 0;
+	}
+}
+
+.dragHandle {
+	cursor: grab;
+	user-select: none;
+	touch-action: none;
+
+	&.dragging {
+		cursor: grabbing;
+	}
+}
+
+.header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	border-bottom: 1px solid #fff;
+	padding: 8px 12px;
+}
+
+.status {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-weight: 600;
+	color: #fff;
+
+	&.idle {
+		color: #fff;
+	}
+	&.dirty {
+		color: #fcd34d;
+	}
+	&.active {
+		color: #4ade80;
+	}
+}
+
+.dot {
+	display: inline-block;
+	width: 8px;
+	height: 8px;
+	flex-shrink: 0;
+	border-radius: 9999px;
+	background: #737373;
+
+	&.idle {
+		background: #737373;
+	}
+	&.dirty {
+		background: #fbbf24;
+	}
+	&.active {
+		background: #22c55e;
+	}
+	&.mock {
+		background: #22c55e;
+	}
+	&.server {
+		background: #737373;
+	}
+}
+
+.actions {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.btn {
+	border: none;
+	border-radius: 4px;
+	background: #404040;
+	color: #fff;
+	padding: 2px 8px;
+	cursor: pointer;
+
+	&:hover {
+		background: #525252;
+	}
+	&:disabled {
+		cursor: not-allowed;
+		opacity: 0.5;
+	}
+}
+
+.btnDirty {
+	background: #f59e0b;
+	color: #171717;
+
+	&:hover {
+		background: #fbbf24;
+	}
+}
+
+.body {
+	max-height: 448px;
+	overflow: auto;
+}
+
+.section {
+	padding: 12px;
+
+	&.withBorder {
+		border-bottom: 1px solid #404040;
+	}
+}
+
+.sectionTitle {
+	margin-bottom: 8px;
+	font-size: 10px;
+	text-transform: uppercase;
+	letter-spacing: 0.05em;
+	color: #a3a3a3;
+}
+
+.stack {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.select {
+	width: 100%;
+	border: none;
+	border-radius: 4px;
+	background: #262626;
+	color: #fff;
+	padding: 4px 8px;
+	font-size: 11px;
+
+	&:disabled {
+		opacity: 0.5;
+	}
+}
+
+.mono {
+	font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.fixtureBox {
+	width: 100%;
+	border-radius: 4px;
+	background: #262626;
+	padding: 4px 8px;
+	font-size: 11px;
+	color: #d4d4d4;
+	font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.row {
+	display: flex;
+	gap: 8px;
+}
+
+.behaviorSelect {
+	flex: 1;
+}
+
+.paramInput {
+	flex: 1;
+}
+
+.btnAdd {
+	border: none;
+	border-radius: 4px;
+	background: #16a34a;
+	color: #fff;
+	padding: 4px 12px;
+	font-weight: 600;
+	cursor: pointer;
+
+	&:hover {
+		background: #22c55e;
+	}
+	&:disabled {
+		cursor: not-allowed;
+		opacity: 0.5;
+	}
+}
+
+.emptyHint {
+	border: 1px dashed #404040;
+	border-radius: 4px;
+	padding: 12px 8px;
+	text-align: center;
+	font-size: 11px;
+	color: #737373;
+}
+
+.item {
+	margin-bottom: 8px;
+	border-radius: 4px;
+	background: #262626;
+	padding: 8px;
+
+	&:last-child {
+		margin-bottom: 0;
+	}
+}
+
+.itemRow {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+}
+
+.itemInfo {
+	min-width: 0;
+	flex: 1;
+}
+
+.url {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+	font-size: 11px;
+	color: #fff;
+}
+
+.badges {
+	margin-top: 4px;
+	padding-left: 16px;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	font-size: 10px;
+}
+
+.badge {
+	border-radius: 4px;
+	padding: 2px 6px;
+
+	&.normal {
+		background: #404040;
+		color: #d4d4d4;
+	}
+	&.slow {
+		background: #b45309;
+		color: #fef3c7;
+	}
+	&.httpError {
+		background: #b91c1c;
+		color: #fee2e2;
+	}
+	&.apiError {
+		background: #7c3aed;
+		color: #ede9fe;
+	}
+	&.body {
+		background: #404040;
+		color: #e5e5e5;
+		font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+	}
+	&.fixture {
+		background: #1d4ed8;
+		color: #dbeafe;
+	}
+}
+
+.btnSmall {
+	border: none;
+	border-radius: 4px;
+	background: #404040;
+	color: #fff;
+	padding: 2px 8px;
+	font-size: 11px;
+	cursor: pointer;
+
+	&:hover {
+		background: #525252;
+	}
+
+	&.danger:hover {
+		background: #dc2626;
+	}
+}

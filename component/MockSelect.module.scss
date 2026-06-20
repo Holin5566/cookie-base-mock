@@ -1,0 +1,78 @@
+.container {
+	position: relative;
+	width: 100%;
+
+	&.disabled {
+		opacity: 0.4;
+		pointer-events: none;
+	}
+}
+
+.trigger {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 4px;
+	width: 100%;
+	min-height: 26px;
+	border: none;
+	border-radius: 4px;
+	background: #262626;
+	color: #fff;
+	padding: 4px 8px;
+	font-size: 11px;
+	cursor: pointer;
+	text-align: left;
+
+	&:disabled {
+		cursor: not-allowed;
+	}
+}
+
+.triggerLabel {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.arrow {
+	flex-shrink: 0;
+	font-size: 10px;
+	color: #a3a3a3;
+	line-height: 1;
+}
+
+.mono {
+	font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.dropdown {
+	background: #262626;
+	border: 1px solid #404040;
+	border-radius: 4px;
+	max-height: 160px;
+	overflow-y: auto;
+	list-style: none;
+	margin: 0;
+	padding: 2px 0;
+}
+
+.option {
+	padding: 5px 8px;
+	font-size: 11px;
+	color: #fff;
+	cursor: pointer;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+
+	&:hover {
+		background: #404040;
+	}
+
+	&.selected {
+		color: #4ade80;
+	}
+}
