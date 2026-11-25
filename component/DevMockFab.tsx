@@ -25,6 +25,7 @@ export const DevMockFab = ({ drag, summary, onClick }: IDevMockFabProps): JSX.El
 	return (
 		<button
 			type='button'
+			data-mock-panel='MOCK_PANEL_BUNDLE_CANARY'
 			disabled={!hydrated}
 			className={classNames(styles['fab'], hydrated && styles[status], drag.isDragging && styles['dragging'])}
 			style={drag.positionStyle}

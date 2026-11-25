@@ -10,8 +10,11 @@ import {
 } from './utils/keys'
 import { describeRoute, matchesRequest, parseBody, specificity, urlMatchesRoute } from './utils/match'
 
+export const mockEngineBundleCanary = 'MOCK_ENGINE_BUNDLE_CANARY'
+
 export class MockHttpError extends Error {
 	public readonly status: number
+	public readonly code = mockEngineBundleCanary
 
 	// Shaped like an axios error so mocked HTTP errors flow through the app's real
 	// error handling instead of being special-cased.
@@ -31,7 +34,10 @@ export class MockHttpError extends Error {
 const DEFAULT_ERROR_STATUS = 500
 const DEFAULT_API_ERROR_CODE = -1
 
-export const isMockEnabled = (): boolean => process.env['NEXT_PUBLIC_ENABLE_MOCKS'] === 'true'
+export const isMockEnabled = (): boolean =>
+	process.env.NODE_ENV !== 'production' &&
+	process.env.NEXT_PUBLIC_ENABLE_MOCKS === 'true' &&
+	process.env.NEXT_PUBLIC_ENV !== 'PRD'
 
 export const readMockSelections = (cookieHeader?: string): TMockSelections => {
 	if (typeof document !== 'undefined') {
@@ -55,10 +61,19 @@ const getRouteSelection = (
 	route: IMockRoute,
 	requestBody: Record<string, unknown>,
 	selections: TMockSelections
-): IMockSelection | undefined =>
-	selections[mockSelectionKey(route.url, serializeMockRequestBody(requestBody))] ??
-	selections[routeSelectionKey(route)] ??
-	selections[mockSelectionKey(route.url, FIXTURE_BODY_ANY)]
+): { selection: IMockSelection; priority: number } | undefined => {
+	const requestKey = serializeMockRequestBody(requestBody)
+	const exact = requestKey === FIXTURE_BODY_ANY ? undefined : selections[mockSelectionKey(route.url, requestKey)]
+	if (exact) return { selection: exact, priority: 2 }
+
+	const routeKey = routeSelectionKey(route)
+	const fallbackKey = mockSelectionKey(route.url, FIXTURE_BODY_ANY)
+	const pattern = routeKey === fallbackKey ? undefined : selections[routeKey]
+	if (pattern) return { selection: pattern, priority: 1 }
+
+	const fallback = selections[fallbackKey]
+	return fallback ? { selection: fallback, priority: 0 } : undefined
+}
 
 export const resolveMock = (request: IMockRequest, selections: TMockSelections): IMockResolution | null => {
 	const body = parseBody(request.body)
@@ -70,39 +85,29 @@ export const resolveMock = (request: IMockRequest, selections: TMockSelections):
 		matchesRequest(route.request as Record<string, unknown> | undefined, body)
 	)
 
-	const matched = bodyMatched
-		.map(route => ({ route, selection: getRouteSelection(route, body, selections) }))
-		.filter((entry): entry is { route: IMockRoute; selection: IMockSelection } => entry.selection !== undefined)
-
-	if (matched.length === 0) return null
-
-	// Forced fixture: scan all url-matched routes (not just body-matched) so the user
-	// can override "body=A → return body=B's fixture" if they pick a fixture across bodies.
-	const forcedEntry = matched.find(({ selection }) => {
-		if (!selection.fixture) return false
-		return urlMatched.some(route => fixtureKey(route) === selection.fixture)
-	})
-
-	if (forcedEntry?.selection.fixture) {
-		const forced = urlMatched.find(route => fixtureKey(route) === forcedEntry.selection.fixture)
-		if (forced) return { route: forced, selection: forcedEntry.selection }
-	}
-
-	matched
-		.filter(({ selection }) => selection.fixture)
-		.forEach(({ selection }) => {
-			// eslint-disable-next-line no-console
-			console.warn(
-				`[mock] forced fixture "${selection.fixture}" not found under ${request.url} — falling back to body match.`
-			)
+	const sorted = bodyMatched
+		.flatMap(route => {
+			const match = getRouteSelection(route, body, selections)
+			return match ? [{ route, ...match }] : []
 		})
-
-	const sorted = [...matched].sort((a, b) => specificity(b.route) - specificity(a.route))
+		.sort((a, b) => b.priority - a.priority || specificity(b.route) - specificity(a.route))
 	const [winner, ...shadowed] = sorted
 	if (!winner) return null
 
+	const { selection, route } = winner
+	if (selection.fixture) {
+		// A fixture can override its own URL's body match, but cannot cross URLs.
+		const forced = urlMatched.find(candidate => candidate.url === route.url && fixtureKey(candidate) === selection.fixture)
+		if (forced) return { route: forced, selection }
+		console.warn(`[mock] forced fixture "${selection.fixture}" not found under ${route.url} — falling back to body match.`)
+	}
+
 	const firstShadowed = shadowed[0]
-	if (firstShadowed && specificity(firstShadowed.route) === specificity(winner.route)) {
+	if (
+		firstShadowed &&
+		firstShadowed.priority === winner.priority &&
+		specificity(firstShadowed.route) === specificity(route)
+	) {
 		// eslint-disable-next-line no-console
 		console.warn(
 			`[mock] ${winner.route.url}: ${
@@ -115,7 +120,7 @@ export const resolveMock = (request: IMockRequest, selections: TMockSelections):
 		)
 	}
 
-	return winner
+	return { route, selection }
 }
 
 const sleep = (ms: number): Promise<void> =>

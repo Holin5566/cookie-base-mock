@@ -1,251 +1,189 @@
-# cookie-base-mock
+# Next.js Runtime API Mock & Testing Boundary Harness
 
-Declarative route mock 引擎：以「**API URL + request body pattern + cookie selection**」決定要回哪份 response。
+用同一套 fixture 比對與回應行為支援 Next.js 開發和 HTTP 邊界測試。開發時可在 DevMockPanel 切換正常、慢速或錯誤情境，未命中則交回 HTTP client。測試時，每個 test 明確宣告允許的請求與回應，漏宣告立即失敗。
 
-兩個關鍵設計：
+## 架構與雙邊界
 
-- **引擎 app-agnostic**：不寫死任何專案差異，可直接複製到任何 Next.js 專案使用。
-- **fixture 屬於各 app**：由 app 端透過 `setMockRoutes()` 注入，引擎本身不帶任何 fixture 資料。
+| 路徑 | 選擇來源 | 命中 | 未命中 |
+| --- | --- | --- | --- |
+| Next.js 開發 | App 註冊 routes，DevMockPanel 寫入 `mock-variants` cookie | Runtime resolver 回傳 fixture 或模擬錯誤 | 回傳 `null`，由 HTTP client 呼叫真實 API |
+| HTTP 測試 | 每個 test 建立 guard，透過 `createMockScenario().reply()` 明確宣告 | 使用同一個 behavior executor | 立即 reject 並記錄違規。即使應用程式捕捉錯誤，測試結束時仍可斷言失敗 |
+| 正式建置 | 引擎與 fixture 入口走 noop | 無 mock 回應，GUI 回傳 `null` | HTTP client 正常處理請求 |
 
----
+```text
+App HTTP client
+  ├─ 開發 → resolveMockResponse → cookie + registry → resolveMock → executeMock
+  │                            └─ miss → 真實 HTTP
+  ├─ 測試 → guard.intercept → 本 test 的 mockApi → executeMock
+  │                        └─ miss → UnmockedRequestError
+  └─ 正式 → mock-noop → 真實 HTTP
 
-# ⚠️ Warning
-
-- **只在 dev 開 `NEXT_PUBLIC_ENABLE_MOCKS=true`；prod 一定不要設這個 flag。**
-- flag 沒開時，mock 引擎與所有 fixture 資料都**不會進 prod bundle**，靠的是兩層 build-time picker（見 [How it works](#how-it-works)）以 `DefinePlugin` inline + dead code elimination（DCE）摘除未走到的分支。換句話說：prod build 既不帶 mock 引擎、也不帶任何 fixture，runtime 一律 pass-through 真實 API。
-- **雙重保護**：`index.ts` 同時檢查 `NEXT_PUBLIC_ENV !== 'PRD'`，即使 `ENABLE_MOCKS=true` 不小心帶進 PRD build，引擎也不會啟動。
-- 這個「不外洩」的保證**完全建立在 build 時 `process.env['NEXT_PUBLIC_ENABLE_MOCKS']` 會被 inline 成字面值**、讓三元式 / `if` 折成死碼之上。維護 picker（`index.ts`、`fixtures/index.ts`）時：
-  - 不要把判斷條件換成 runtime 變數（例如先存進一個 `const enabled = ...` 再判斷），否則 DCE 失效、真 fixture 會被打包進 prod。
-  - 改完務必跑一次 prod build 驗證（詳見 [DCE 驗證](#dce-驗證)）。
-- `DevMockPanel` 與 mock 相關文字皆為 **dev-only**，刻意 hardcoded，不走 i18n。
-- SSR 端從 request cookie 讀 mock selection，所以**新增 / 移除 mock 後必須 reload** 才會套用。
-
----
-
-# Quick Start
-
-## 1. 安裝
-
-將此目錄複製到你的專案，例如 `src/mocks/`，並在 `tsconfig.json` 加上 path alias：
-
-```json
-{
-  "paths": {
-    "@/mocks": ["src/mocks/index.ts"]
-  }
-}
+Next.js build → verify-prod-build.mjs → 通過才部署
 ```
 
-## 2. 啟用
+## 開發環境整合
+
+本 repo 以 TypeScript 原始碼整合。將 runtime 原始碼、`component/` 和 `utils/` 放進 Next.js 專案的 `mocks/`。`testing/` 只在測試中匯入。保留原有的 React、SCSS Modules 與 TypeScript 路徑配置，再安裝 `classnames` 與 `sass`。本 repo 的測試需要 Node.js 20 以上。Next.js 專案請遵循自身版本的 Node.js 最低要求。 [Next.js Sass 文件](https://nextjs.org/docs/app/guides/sass)
 
 ```bash
-NEXT_PUBLIC_ENABLE_MOCKS=true npm run dev
+npm install classnames
+npm install -D sass
 ```
 
-或在 `.env.local` 加上（記得別 commit 進會被 prod 讀到的設定）：
+在應用程式的 `.env.development.local` 加上 `NEXT_PUBLIC_ENABLE_MOCKS=true`，再以 `next dev` 啟動。若環境使用 `NEXT_PUBLIC_ENV=PRD`，即使開啟旗標也會停用。
 
-```
-NEXT_PUBLIC_ENABLE_MOCKS=true
-```
+### 1. 建立 fixture 與建置期入口
 
-## 3. 用 DevMockPanel 切 mock
-
-啟用後，app 右下角會出現 `DevMockPanel`，列出的 URL / fixture 就是注入的 routes。
-
-| 欄位      | 用途                                                                                            |
-| --------- | ----------------------------------------------------------------------------------------------- |
-| URL       | 要 mock 的 API URL                                                                              |
-| Body      | `(Any request)` 或特定 request pattern                                                          |
-| Mock data | `Auto match` 或指定 fixture id                                                                  |
-| Behavior  | `normal` / `slow` / `httpError` / `apiError`（各 behavior 可選參數詳見下表）                   |
-
-| 按鈕    | 動作                                                             |
-| ------- | ---------------------------------------------------------------- |
-| Add     | 寫入 `mock-variants` cookie                                      |
-| Copy    | 複製目前 fixture 的 JSON response（或 selection 設定）至剪貼簿   |
-| Remove  | 移除單一 mock selection                                          |
-| Reset   | 清空 mock selections                                             |
-| Reload  | 重新整理，讓 SSR 讀到新的 cookie                                 |
-
-> SSR API 從 request cookie 讀 mock selection，所以新增或移除 mock 後需要 **reload** 才會套用。
-
-### Behavior
-
-| behavior    | 行為                                                           | 可選參數                                                                                   |
-| ----------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `normal`    | 回傳 fixture response（HTTP 200）                              | —                                                                                          |
-| `slow`      | 延遲後回傳 fixture。預設 **1~3 秒隨機**（模擬網路抖動）        | `delayMs`：自訂固定毫秒數，上限 10 秒（避免 SSR 卡死）                                    |
-| `httpError` | throw `MockHttpError(status)`，模擬 HTTP 層錯誤                | `status`：自訂 HTTP status，未填則 **500**。任意 code 皆可（401 / 403 / 429 / 503 / 504…） |
-| `apiError`  | 回傳 HTTP 200，但帶 `errorCode !== 0`，模擬業務邏輯錯誤        | `errorCode`：自訂錯誤碼，未填則 **-1**；`message`：自訂錯誤訊息                           |
-
-**`httpError` vs `apiError` 差異**：
-- `httpError`：HTTP client 層 throw，走你的 HTTP 錯誤處理邏輯（401 / 403 / 5xx 等）。
-- `apiError`：HTTP 200 正常回傳，但 response 帶 `errorCode !== 0`，走業務邏輯錯誤路徑。
-
-## 4. 新增 fixture
-
-在 `fixtures/<feature>.ts` 用 `defineMock`：
+以下路徑假設 `@/` 指向應用程式原始碼。fixture 使用合成資料。將固定標記放在實際回應 payload 中，讓掃描器在資料被誤打包時有字串可找。
 
 ```ts
-import { defineMock } from '@/mocks'
+// fixtures/real.ts
+import type { TMockRoute } from '@/mocks'
 
-export const userMocks = [
-  defineMock<{ userId: string }, { id: string; name: string }>({
-    id: 'user: not found',
-    url: 'api/user',
-    request: { userId: '999' },
-    response: { id: '999', name: 'Unknown' },
-  }),
-  defineMock<void, { id: string; name: string }>({
-    id: 'user: default',
-    url: 'api/user',
-    response: { id: '1', name: 'Liam' },
-  }),
+export const itemFixtures: TMockRoute[] = [
+  {
+    id: 'empty',
+    url: '/api/items',
+    response: { items: [], mockMarker: 'FIXTURE_BUNDLE_CANARY' },
+  },
+  {
+    id: 'owned',
+    url: '/api/items',
+    request: { owned: true },
+    response: { items: [{ id: 'sample' }], mockMarker: 'FIXTURE_BUNDLE_CANARY' },
+  },
 ]
 ```
 
-然後：
-
-1. `fixtures/<feature>.ts` export mock 陣列
-2. 在 `fixtures/real.ts` import 並 spread 進總陣列
-
-`id` 必須在「同一個 URL」底下唯一，重複會在 `setMockRoutes()` 時 throw。
-
-## 5. 注入 routes
-
-在 app 進入點（`_app.tsx` 或 `layout.tsx`）**module top-level** 注入，確保 SSR 與 client 都能在第一個 API 呼叫前拿到 routes：
-
 ```ts
-import { myAppMocks } from '@/fixtures'
-import { setMockRoutes } from '@/mocks'
+// fixtures/index.ts
+import type { TMockRoute } from '@/mocks'
 
-setMockRoutes(myAppMocks)
+export const itemFixtures: TMockRoute[] =
+  process.env.NODE_ENV !== 'production' &&
+  process.env.NEXT_PUBLIC_ENABLE_MOCKS === 'true' &&
+  process.env.NEXT_PUBLIC_ENV !== 'PRD'
+    ? require('./real').itemFixtures
+    : []
 ```
 
-> flag 沒開時 `myAppMocks` 是 `[]`、`setMockRoutes` 是 no-op，prod 不需要再包 `if`。
+透過 fixture 入口註冊 routes。有瀏覽器與 SSR 兩條執行路徑時，兩端都各自初始化。SSR 的 HTTP client 要在第一次解析請求之前完成註冊。
 
-## 6. 整合 HTTP client
+```tsx
+// app/MockTools.tsx
+'use client'
 
-在你的 fetcher 中呼叫 `resolveMockResponse`，命中就短路，沒命中就繼續走真實 API：
+import { DevMockPanel, setMockRoutes } from '@/mocks'
+import { itemFixtures } from '@/fixtures'
 
-```ts
-import { resolveMockResponse } from '@/mocks'
+setMockRoutes(itemFixtures)
 
-// Axios interceptor 範例
-axios.interceptors.request.use(async (config) => {
-  const outcome = await resolveMockResponse({ url: config.url!, body: config.data })
-  if (outcome) {
-    // 命中 mock，直接短路
-    config.adapter = async () => ({
-      data: outcome.data,
-      status: 200,
-      statusText: 'OK',
-      headers: {},
-      config,
-    })
-  }
-  return config
-})
-```
-
-## （進階）在測試中直接建 cookie
-
-```ts
-import { MOCK_COOKIE_NAME, mockSelectionKey, stringifyMockCookie } from '@/mocks'
-
-document.cookie = `${MOCK_COOKIE_NAME}=${encodeURIComponent(
-  stringifyMockCookie({
-    [mockSelectionKey('api/user')]: { behavior: 'slow' },
-  })
-)}; path=/`
-```
-
----
-
-# How it works
-
-## 啟用 / 停用：兩層 build-time picker
-
-real / noop 的切換放在 **export 層**，不靠 webpack alias、也不在呼叫端做 runtime `if`。兩層各有一個 picker，條件都是同一個 `NEXT_PUBLIC_ENABLE_MOCKS`：
-
-| 層      | 檔案               | flag 開（real）                                                                             | flag 關（noop）                                                                                       |
-| ------- | ------------------ | ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| 引擎    | `index.ts`         | `mock-real`：真正的 `DevMockPanel` / `defineMock` / `setMockRoutes` / `resolveMockResponse` | `mock-noop`：同名 stub（panel 回 `null`、`setMockRoutes` no-op、`resolveMockResponse` 一律回 `null`） |
-| fixture | `fixtures/index.ts`| `real.ts`：完整 fixture 陣列                                                                | `noop.ts`：`[]`                                                                                       |
-
-picker 寫成 `process.env['NEXT_PUBLIC_ENABLE_MOCKS'] === 'true' && process.env['NEXT_PUBLIC_ENV'] !== 'PRD' ? require('./real') : require('./noop')`。`DefinePlugin` 在 build 時把這個環境變數 inline 成字面值，prod 折成死碼後，**未走到的那支 `require` 連同其相依（引擎程式碼、fixture 資料）會被 DCE 整段移除**。
-
-## DCE 驗證
-
-prod build 後，手動確認 canary 字串不存在於 bundle：
-
-- **引擎層 canary**：`mock-real.ts` 匯出 `mockEngineBundleCanary = 'MOCK_ENGINE_BUNDLE_CANARY'`
-- **fixture 層 canary**：`fixtures/real.ts` 匯出 `fixtureBundleCanary = 'FIXTURE_BUNDLE_CANARY'`
-
-```bash
-# 確認 bundle 裡不含這兩個字串
-grep -r "MOCK_ENGINE_BUNDLE_CANARY" .next/
-grep -r "FIXTURE_BUNDLE_CANARY" .next/
-```
-
-## 解析流程（Resolver 規則）
-
-1. **URL suffix match**：`api/user` 可命中 `api/user/profile`
-2. **Request shallow partial match**：`request` 每個 key 都要 strict equal
-3. **Cookie selection match**：先找 body-specific，再 fallback 到 `url::*`
-4. **Forced fixture**：有 `fixture` 時，在同 URL routes 裡找該 id
-5. **Most-specific-wins**：`request` keys 越多越優先
-6. **沒命中**：pass-through，走真實 API
-
-## Cookie schema
-
-系統只透過 `mock-variants` cookie 控制：
-
-```json
-{
-  "api/user::*": { "behavior": "slow", "delayMs": 2000 },
-  "api/user::userId=\"1\"": { "behavior": "httpError", "status": 401 },
-  "api/user::userId=\"2\"": { "behavior": "apiError", "errorCode": 1001, "message": "User suspended" }
+export function MockTools() {
+  return <DevMockPanel />
 }
 ```
 
-Key 格式為 `url::body`：
+將 `<MockTools />` 放在 layout；若 client fetcher 在其他獨立入口使用，也要在請求前載入相同的註冊模組。DevMockPanel 支援選擇 fixture、調整行為和編輯 JSON。SSR 需要將原始請求的 Cookie header 傳給 resolver，變更 cookie 後重新整理才能重跑 SSR。
 
-- `url::*`：該 URL 任意 body 都可命中
-- `url::userId="1"`：只命中特定 body pattern（body-specific 優先於 `url::*`）
-- value 內 `fixture` 可指定同 URL 底下任一 fixture id
-- `delayMs` 只在 `slow` 生效；`status` 只在 `httpError` 生效，省略則 500；`errorCode` / `message` 只在 `apiError` 生效
+### 2. 把 resolver 接到 HTTP client
 
-## 檔案結構
+在送出真實 HTTP 前呼叫 resolver。下面的 `makeApiClient` 回傳統一結果，測試可注入同樣簽名的 transport。若正式 HTTP client 已有自己的 HTTP 與業務錯誤處理，保留該處理方式並將 mock 結果轉成相同形狀。
 
-```txt
-cookie-base-mock/
-├── utils/
-│   ├── cookie.ts                  # mock-variants cookie 的 parse / stringify
-│   ├── keys.ts                    # selection key 格式（url::body）
-│   ├── match.ts                   # URL match / body match / specificity
-│   ├── validate.ts                # duplicate id 檢查
-│   └── index.ts
-├── component/
-│   ├── DevMockFab.tsx             # 右下角浮動按鈕（狀態指示、拖曳吸附）
-│   ├── DevMockPanel.tsx           # 主 controller
-│   ├── DevMockPanelExpanded.tsx   # 展開後的 UI（Add / Applied 兩區）
-│   ├── MockSelect.tsx             # custom dropdown
-│   ├── useCornerSnapDrag.ts       # 拖曳 + 吸附角落
-│   └── useMockSelectionsCookie.ts # cookie 讀寫 + dirty state
-├── define.ts                      # defineMock() 泛型包裝
-├── index.ts                       # 引擎 picker：real / noop
-├── mock-real.ts                   # 真實引擎 re-export（含 MOCK_ENGINE_BUNDLE_CANARY）
-├── mock-noop.ts                   # 同名 stub（prod 走這支）
-├── registry.ts                    # setMockRoutes / getMockRoutes / getMockUrls
-├── resolver.ts                    # resolveMock / executeMock / resolveMockResponse
-└── types.ts
+```ts
+// lib/api-client.ts
+import { resolveMockResponse, type IMockOutcome, type IMockRequest } from '@/mocks'
 
-fixtures/                          # 你的專案 fixture（不包含在此引擎內）
-├── <feature>.ts                   # defineMock，export xxxMocks
-├── real.ts                        # spread 全部 fixture（含 FIXTURE_BUNDLE_CANARY）
-├── noop.ts                        # export myAppMocks = []
-└── index.ts                       # fixture picker：real / noop
+type Transport = (request: IMockRequest) => Promise<IMockOutcome>
+
+export function makeApiClient(
+  realTransport: Transport,
+  cookieHeader?: string,
+  transport: Transport = async request =>
+    (await resolveMockResponse(request, cookieHeader)) ?? realTransport(request),
+) {
+  return {
+    listOwnedItems: () => transport({
+      url: '/api/items',
+      method: 'POST',
+      body: { owned: true },
+    }),
+  }
+}
 ```
 
-> DevMockPanel 是 dev-only tool，文字維持 hardcoded，不走 i18n。
+Runtime URL 忽略開頭斜線，接受完全相同的字串或下層路徑。例如 `/api/items/search` 命中 `/api/items`，`/api/items-extra` 不命中。Runtime 不依 method 比對。Body 支援物件或 JSON 字串，使用淺層、strict-equality 的部分比對。Cookie selection 先選完整 body key，其次是 fixture body pattern，最後是同 URL 的 `::*`。同優先級下，欄位較多的 fixture 優先，平手依註冊順序。明確指定的 fixture ID 只會在該 route URL 下查找。同 URL 的 fixture ID 必須唯一。
+
+### 3. 四種回應行為
+
+| 行為 | 回應 |
+| --- | --- |
+| `normal` | 回傳 `{ data }` |
+| `slow` | 延遲後回傳 `{ data }`。未指定時隨機延遲 1–3 秒，指定延遲上限 10 秒 |
+| `httpError` | reject `MockHttpError`，可讀取 `error.response.status`，預設 500 |
+| `apiError` | 正常 resolve `{ data, errorCode, message }`，預設業務碼 -1、訊息空字串 |
+
+## Testing Boundary Harness
+
+在 test 中把 `guard.intercept` 注入原本 HTTP client 的 transport 邊界。保留測試對象的資料轉換、重試或錯誤處理，讓它們實際接收 fixture。所有使用該 transport 的請求都經 guard；其他 app instance 或直接呼叫的 `fetch` 仍走各自的 transport。
+
+```ts
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { makeApiClient } from '@/lib/api-client'
+import { createMockScenario, createUnmockedRequestGuard } from '@/mocks/testing'
+
+test('shows the owned item fixture', async t => {
+  const guard = createUnmockedRequestGuard()
+  t.after(() => guard.assertNoUnmockedRequests())
+
+  const items = createMockScenario(guard, '/api/items', {
+    owned: [{ id: 'sample' }],
+    empty: [],
+  }, 'POST')
+
+  items({ owned: true }).reply('owned')
+  const client = makeApiClient(
+    async () => { throw new Error('Unexpected real transport') },
+    undefined,
+    guard.intercept,
+  )
+
+  assert.deepEqual(await client.listOwnedItems(), { data: [{ id: 'sample' }] })
+})
+```
+
+- `createMockScenario(guard, url, fixtures, method?)` 的 method 預設 `GET`，比對時忽略大小寫。URL 完整字串比對，包含 query 和 origin（如果輸入有提供）。呼叫端須以相同形式傳入 URL。
+- `scenario(body).reply(id)` 登記回應。省略 body 代表允許該 method + URL 的任何 body。宣告多種 body pattern 時，欄位較多的匹配優先。這套比對適合字串、數字、布林和 null 等淺層欄位。
+- `reply(id).slow(ms)`、`reply(id).httpError(status)`、`reply(id).apiError(code, message)` 可切換情境。`scenario(body).reset()` 保留所選 fixture 並回到 normal，`remove()` 移除宣告。
+- 每個 test 建自己的 guard，平行測試可分別登記同一個端點。用 teardown 的 `assertNoUnmockedRequests()` 捕捉被 app 吃掉的 miss。若 test 本身刻意驗證 miss，直接斷言 `UnmockedRequestError`。
+
+## 正式環境的三道防線
+
+1. **環境旗標**。只在 `next dev` 開啟 `NEXT_PUBLIC_ENABLE_MOCKS`。入口以 `NODE_ENV` 與 `NEXT_PUBLIC_ENV` 拒絕正式環境，誤開 enable flag 也會走 noop。
+2. **建置期 noop 替換**。從 runtime 與 fixture 入口載入。兩個入口把靜態 env 檢查及條件式 `require` 放在一起，讓 Next.js 建置時消除未使用的分支。正式 build 使用 `mock-noop.ts` 與空的 fixture 陣列。App 程式從入口匯入，避免直接匯入 `mock-real.ts`、`fixtures/real.ts`、resolver 或測試入口。 [Next.js 環境變數文件](https://nextjs.org/docs/app/guides/environment-variables)
+3. **部署前掃描**。對實際部署目錄掃描 client/server bundles、HTML、RSC、source maps 與其他文字產物，也讀取受支援的 gzip/Brotli 預壓縮檔。命中標記、沒有可掃描檔案或讀取失敗時回傳非零 exit code。預設略過根目錄的 `cache/`，遇到 symlink 時要求以實際部署檔案重跑。
+
+```bash
+next build && node scripts/verify-prod-build.mjs .next
+# 有另外輸出的部署目錄或自訂 fixture marker 時
+node scripts/verify-prod-build.mjs ./dist --marker MY_APP_FIXTURE_MARKER
+```
+
+掃描器預設尋找 `MOCK_ENGINE_BUNDLE_CANARY`、`MOCK_PANEL_BUNDLE_CANARY`、`FIXTURE_BUNDLE_CANARY` 和 `COOKIE_BASE_MOCK_UNMOCKED_REQUEST`。`--marker` 可重複指定。掃描依賴字面標記。請在每組實際會序列化的 fixture payload 放入標記，並掃描打包後要上傳的目錄。若另有 standalone、靜態輸出或外部上傳的 source maps，分別對這些部署內容執行。
+
+## 檔案與驗證
+
+| 路徑 | 用途 |
+| --- | --- |
+| `index.ts`、`mock-real.ts`、`mock-noop.ts` | Runtime 入口及正式建置分支 |
+| `registry.ts`、`resolver.ts`、`utils/` | Fixture 註冊、cookie 選擇、路由匹配與行為執行 |
+| `component/` | DevMockPanel 與 cookie 操作 |
+| `testing/` | 測試專用請求 guard、scenario 與隔離的 fixture 狀態 |
+| `scripts/verify-prod-build.mjs` | 部署產物掃描 CLI |
+
+```bash
+npm ci
+npm test
+```
+
+`npm test` 先做 TypeScript 型別檢查，再跑 Node.js 單元測試。測試涵蓋 URL/body 優先順序、四種回應、guard fail-fast、測試隔離與部署掃描。
